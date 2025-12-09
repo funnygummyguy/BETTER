@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>3D Car Game – Three.js + Cannon</title>
+
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; }
+  canvas { display:block; }
+  #info {
+    position:fixed; 
+    top:10px; left:10px;
+    background:rgba(0,0,0,0.5);
+    padding:8px 14px;
+    border-radius:8px;
+    color:white;
+    font-family:sans-serif;
+  }
+</style>
+
+<!-- Importmaps -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.154.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.154.0/examples/jsm/",
+    "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+  }
+}
+</script>
+</head>
+
+<body>
+<div id="info">Drive with W A S D or Arrow Keys</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import * as CANNON from 'cannon-es';
+
+let scene, camera, renderer, controls;
+let world;
+let carModel;
+let carBody;
+const keys = {};
+
+init();
+animate();
+
+async function init() {
+
+  /* ---------------------------
+   * THREE.JS SCENE
+   * ---------------------------
+   */
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87ceeb);
+
+  camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 2000);
+  camera.position.set(0, 4, 10);
+
+  renderer = new THREE.WebGLRenderer({ antialias:true });
+  renderer.setSize(innerWidth, innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.enablePan = false;
+
+
+  /* ---------------------------
+   * LIGHTS
+   * ---------------------------
+   */
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1));
+  const dir = new THREE.DirectionalLight(0xffffff, 1);
+  dir.position.set(5,10,5);
+  scene.add(dir);
+
+
+  /* ---------------------------
+   * PHYSICS WORLD — CANNON
+   * ---------------------------
+   */
+  world = new CANNON.World({
+    gravity: new CANNON.Vec3(0, -9.82, 0)
+  });
+
+  // Materials
+  const groundMat = new CANNON.Material("ground");
+  const carMat = new CANNON.Material("car");
+
+  const contact = new CANNON.ContactMaterial(groundMat, carMat, {
+    friction: 0.4,
+    restitution: 0.1
+  });
+  world.addContactMaterial(contact);
+
+
+  /* ---------------------------
+   * GROUND (physics + mesh)
+   * ---------------------------
+   */
+  const groundBody = new CANNON.Body({
+    type: CANNON.Body.STATIC,
+    shape: new CANNON.Plane(),
+    material: groundMat
+  });
+  groundBody.quaternion.setFromEuler(-Math.PI/2, 0, 0);
+  world.addBody(groundBody);
+
+  const groundMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(300,300),
+    new THREE.MeshStandardMaterial({color:0x228822})
+  );
+  groundMesh.rotation.x = -Math.PI/2;
+  scene.add(groundMesh);
+
+
+  /* ---------------------------
+   * CAR BODY (CANNON)
+   * ---------------------------
+   */
+  carBody = new CANNON.Body({
+    mass: 150,
+    shape: new CANNON.Box(new CANNON.Vec3(0.75, 0.4, 2)),
+    position: new CANNON.Vec3(0, 1, 0),
+    material: carMat
+  });
+  world.addBody(carBody);
+
+
+  /* ---------------------------
+   * LOAD CAR MODEL (GLTF)
+   * ---------------------------
+   */
+  const loader = new GLTFLoader();
+
+  const gltfURL =
+    "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Car/glTF/Car.gltf";
+
+  loader.load(gltfURL, gltf => {
+    carModel = gltf.scene;
+    carModel.scale.set(0.7, 0.7, 0.7);
+
+    scene.add(carModel);
+  });
+
+
+  /* ---------------------------
+   * KEYBOARD INPUT
+   * ---------------------------
+   */
+  addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+  addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+  addEventListener("resize", onResize);
+}
+
+
+/* ---------------------------
+ * UPDATE LOOP
+ * ---------------------------
+ */
+function animate() {
+  requestAnimationFrame(animate);
+
+  const dt = 1/60;
+  world.step(dt);
+
+  // Movement forces
+  const force = 500;
+  const turnRate = 0.04;
+
+  // Forward / backward
+  if (keys["w"] || keys["arrowup"]) {
+    carBody.applyForce(
+      new CANNON.Vec3(
+        -Math.sin(carBody.quaternion.y) * force,
+         0,
+         -Math.cos(carBody.quaternion.y) * force
+      ),
+      carBody.position
+    );
+  }
+  if (keys["s"] || keys["arrowdown"]) {
+    carBody.applyForce(
+      new CANNON.Vec3(
+        Math.sin(carBody.quaternion.y) * force,
+        0,
+        Math.cos(carBody.quaternion.y) * force
+      ),
+      carBody.position
+    );
+  }
+
+  // Turning
+  if (keys["a"] || keys["arrowleft"]) {
+    carBody.quaternion.y += turnRate;
+  }
+  if (keys["d"] || keys["arrowright"]) {
+    carBody.quaternion.y -= turnRate;
+  }
+
+  // Sync 3D model to physics body
+  if (carModel) {
+    carModel.position.copy(carBody.position);
+    carModel.quaternion.copy(carBody.quaternion);
+  }
+
+  // Camera follow
+  const offset = new THREE.Vector3(0, 5, 12);
+  const rotatedOffset = offset.applyQuaternion(carModel?.quaternion || new THREE.Quaternion());
+
+  camera.position.copy(carBody.position).add(rotatedOffset);
+  controls.target.copy(carBody.position);
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+
+/* --------------------------- */
+function onResize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+</script>
+
+</body>
+</html>
